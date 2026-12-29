@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: sbc-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: TZ
+        value: Africa/Casablanca
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DEVICE_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        value: https://jwadaa1977-crypto.github.io

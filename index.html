@@ -84,6 +84,10 @@ footer{text-align:center;color:#59677a;font-size:.68rem;margin-top:25px}
 <div id="deviceGrid" class="grid"></div>
 <div id="empty" class="empty" style="display:none">لا توجد أجهزة. أضف جهازًا من زر ＋.</div>
 
+<div class="section-title"><h2>🎬 المشاهد</h2><button class="btn" onclick="addScene()">＋ مشهد</button></div>
+<div id="sceneList" class="toolbar"></div>
+<div class="section-title"><h2>⏰ الجدولة</h2><span>تشغيل/إطفاء تلقائي</span></div>
+<div id="scheduleList" class="activity"></div>
 <div class="section-title"><h2>⚡ الطاقة</h2><span>بيانات النظام</span></div>
 <div class="energy"><div class="energyrow">
   <div class="metric"><b id="power">—</b><small>القدرة الحالية W</small></div>
@@ -267,7 +271,7 @@ async function api(path,opts={}){
  }finally{clearTimeout(timeout)}
 }
 async function command(id,action){
- const d=state.devices.find(x=>x.id===id);if(!d||d.state==='OFFLINE')return;
+ const d=state.devices.find(x=>x.id===id);if(!d)return;
  if(!isReal()){d.state=action.toUpperCase();eventLog(`${d.name}: ${action}`);save();render();return}
  if(!backendReady()){toast('REAL يحتاج رابط Backend وتفعيل الاتصال من الإعدادات ⚙️');return}
  pending.add(id);render();
@@ -296,6 +300,7 @@ async function refreshAll(){
        const localOnly=state.devices.filter(x=>!serverIds.has(x.id));
        state.devices=[...data.devices,...localOnly];
      }
+     state.schedules=data.schedules||[];state.scenes=data.scenes||[];if(Array.isArray(data.events)&&data.events.length)state.events=data.events.map(e=>({text:e.text,time:new Date(e.time).toLocaleString('ar-MA')}));
      if(data.energy){document.getElementById('power').textContent=data.energy.power??'—';document.getElementById('kwh').textContent=data.energy.kwhToday??'—';document.getElementById('voltage').textContent=data.energy.voltage??'—'}
      save();render();return
    }catch(e){serverConnected=false;render();toast(friendlyError(e));return}
@@ -408,16 +413,28 @@ function render(){
  const grid=document.getElementById('deviceGrid');document.getElementById('empty').style.display=state.devices.length?'none':'block';
  grid.innerHTML=state.devices.map(d=>{
   const off=realOffline||d.online===false||d.state==='OFFLINE',isOn=!realOffline&&d.state==='ON',wait=pending.has(d.id);
-  const canToggle=!wait&&(!isReal()||(ready&&d.online!==false&&d.state!=='OFFLINE'));
+  const canToggle=!wait&&(!isReal()||ready);
   return `<div class="card ${isOn?'on':''} ${off?'offline':''}">
    <div class="top"><div class="devicon">${ICONS[d.type]||'🔧'}</div><button class="switch ${isOn?'on':''}" data-toggle="${esc(d.id)}" ${canToggle?'':'disabled'} aria-label="تشغيل أو إطفاء ${esc(d.name)}"></button></div>
    <div class="name">${esc(d.name)}</div><div class="room">${esc(d.room)}</div>
-   <div class="state ${wait?'pending':off?'offline':isOn?'on':'off'}">${wait?'⏳ بانتظار التأكيد':realOffline?'غير متصل بالواقع بعد':off?'غير متصل':isOn?'مُشغّل':'مُطفأ'}</div>
+   <div class="state ${wait?'pending':off?'offline':isOn?'on':'off'}">${wait?'⏳ بانتظار التأكيد':realOffline?'غير متصل بالواقع بعد':off?'غير متصل':isOn?'مُشغّل':'مُطفأ'}${d.pending?' • أمر قيد التنفيذ':''}${d.timerOffAt?' • إطفاء تلقائي':''}</div>
+  <div class="row"><button class="btn" onclick="timerDevice('${esc(d.id)}')">⏱ مؤقّت</button><button class="btn" onclick="scheduleDevice('${esc(d.id)}')">⏰ جدولة</button></div>
+  <div class="row"><button class="btn" onclick="renameDevice('${esc(d.id)}')">✏️ تعديل</button><button class="btn danger" onclick="deleteDevice('${esc(d.id)}')">🗑 حذف</button></div>
   </div>`
  }).join('');
  grid.querySelectorAll('[data-toggle]').forEach(btn=>btn.addEventListener('click',()=>toggle(btn.dataset.toggle)));
+ const sl=document.getElementById('sceneList');if(sl)sl.innerHTML=(state.scenes||[]).length?state.scenes.map(x=>`<button class="btn" onclick="applyScene('${esc(x.id)}')">🎬 ${esc(x.name)}</button>`).join(''):'<span class="room">لا مشاهد بعد</span>';
+ const sch=document.getElementById('scheduleList');if(sch)sch.innerHTML=(state.schedules||[]).length?state.schedules.map(x=>{const d=state.devices.find(y=>y.id===x.deviceId);return `<div class="event"><span>⏰ ${esc(x.time)} — ${esc(d?d.name:x.deviceId)}: ${x.action==='ON'?'تشغيل':'إطفاء'}</span><button class="btn danger" onclick="deleteSchedule('${esc(x.id)}')">حذف</button></div>`}).join(''):'<div class="empty">لا جدولة بعد — من بطاقة الجهاز اضغط ⏰</div>';
  document.getElementById('activity').innerHTML=state.events.length?state.events.slice(0,8).map(e=>`<div class="event"><span>${esc(e.text)}</span><small>${esc(e.time)}</small></div>`).join(''):'<div class="empty">لا توجد عمليات بعد.</div>';
 }
+async function timerDevice(id){const m=prompt('تشغيل كم دقيقة ثم إطفاء تلقائي؟','15');if(!m)return;if(!backendReady()){toast('فعّل REAL والخادم أولًا');return}try{await api(`/api/relays/${encodeURIComponent(id)}/timer`,{method:'POST',body:JSON.stringify({minutes:Number(m)})});toast('بدأ المؤقّت');scheduleRefresh()}catch(e){toast(friendlyError(e))}}
+async function scheduleDevice(id){const t=prompt('الوقت بصيغة 19:30','19:30');if(!t)return;const a=prompt('اكتب ON للتشغيل أو OFF للإطفاء','ON');if(!a)return;if(!backendReady()){toast('فعّل REAL والخادم أولًا');return}try{await api('/api/schedules',{method:'POST',body:JSON.stringify({deviceId:id,time:t,action:a.toUpperCase()})});toast('تمت الجدولة');refreshAll()}catch(e){toast(friendlyError(e))}}
+async function deleteSchedule(id){try{await api('/api/schedules/'+encodeURIComponent(id),{method:'DELETE'});refreshAll()}catch(e){toast(friendlyError(e))}}
+async function addScene(){const name=prompt('اسم المشهد (مثال: وضع السينما)');if(!name)return;if(!backendReady()){toast('فعّل REAL والخادم أولًا');return}const actions=state.devices.map(d=>({deviceId:d.id,action:d.state==='ON'?'ON':'OFF'}));try{await api('/api/scenes',{method:'POST',body:JSON.stringify({name,actions})});toast('حُفظ المشهد بالحالة الحالية');refreshAll()}catch(e){toast(friendlyError(e))}}
+async function applyScene(id){try{await api('/api/scenes/'+encodeURIComponent(id)+'/apply',{method:'POST'});toast('طُبّق المشهد');scheduleRefresh()}catch(e){toast(friendlyError(e))}}
+async function renameDevice(id){const d=state.devices.find(x=>x.id===id);const name=prompt('اسم الجهاز',d?d.name:'');if(!name)return;const room=prompt('الغرفة',d?d.room:'');if(backendReady()){try{await api('/api/devices/'+encodeURIComponent(id),{method:'PUT',body:JSON.stringify({name,room})})}catch(e){toast(friendlyError(e));return}}if(d){d.name=name;if(room)d.room=room;save();render()}refreshAll()}
+async function deleteDevice(id){if(!confirm('حذف هذا الجهاز؟'))return;if(backendReady()){try{await api('/api/devices/'+encodeURIComponent(id),{method:'DELETE'})}catch(e){toast(friendlyError(e));return}}state.devices=state.devices.filter(x=>x.id!==id);save();render()}
+
 render();
 syncConnection();
 if(backendReady())refreshAll();
