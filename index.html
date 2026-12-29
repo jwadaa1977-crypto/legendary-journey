@@ -110,15 +110,18 @@ footer{text-align:center;color:#59677a;font-size:.68rem;margin-top:25px}
   <div class="notice">في REAL لا يتم اعتبار الجهاز مُشغّلًا إلا بعد أن يرسل الخادم/ESP32 الحالة الحقيقية.</div>
 </div>
 <div id="connectionTab" style="display:none">
-  <div class="field"><label>Backend API URL</label><input id="apiUrl" placeholder="https://sbc.example.com"></div>
-  <div class="field"><label>WebSocket URL (اختياري)</label><input id="wsUrl" placeholder="wss://sbc.example.com/ws"></div>
+  <div class="field"><label>Backend API URL</label><input id="apiUrl" placeholder="https://your-server.example" inputmode="url" autocomplete="off"></div>
+  <div class="field"><label>WebSocket URL (اختياري)</label><input id="wsUrl" placeholder="wss://your-server.example/ws (اختياري)" inputmode="url" autocomplete="off"></div>
   <div class="field"><label><input id="apiEnabled" type="checkbox" style="width:auto"> تفعيل الاتصال بالخادم في REAL</label></div>
-  <div class="notice">لا تضع كلمات مرور MQTT أو مفاتيح خاصة داخل هذا الملف. بيانات المصادقة يديرها Backend. بعد تسجيل الدخول، الأمر (token) كيتبعث تلقائيًا مع كل طلب API وWebSocket كـ Authorization: Bearer. جهاز جديد كيتضاف محليًا فورًا، وكيتبعث اختياريًا لـ /api/devices إذا كان هاد الـ endpoint موجود عندك.</div>
+  <div class="row"><button class="btn primary" id="testBtn" onclick="testConnection()">اختبار الاتصال بالخادم</button><button class="btn" onclick="saveSettings()">حفظ الاتصال</button></div>
+  <div id="connStatus" class="notice" style="margin-top:10px">REAL يحتاج خادمًا حقيقيًا (Backend) على الإنترنت. GitHub Pages تعرض هذه الصفحة فقط، ولا تحفظ حسابات ولا تشغّل أجهزة.</div>
+  <div class="notice" style="margin-top:8px">للواقع تحتاج: 1) ESP32 حقيقي موصول بالويفي والكهرباء. 2) Relay موصول بالمصباح (التركيب الكهربائي يقوم به شخص يعرف الكهرباء). 3) خادم Backend + MQTT يربط التطبيق بالـESP32. 4) ضع رابط الخادم هنا بصيغة https، فعّل «الاتصال»، ثم أنشئ حسابك. لا تضع كلمات مرور MQTT أو مفاتيح خاصة داخل هذا الملف.</div>
 </div>
 <div id="account" style="display:none">
   <div class="field"><label>البريد الإلكتروني</label><input id="email" type="email" autocomplete="username"></div>
   <div class="field"><label>كلمة المرور</label><input id="password" type="password" autocomplete="current-password"></div>
-  <div class="row"><button class="btn primary" onclick="login()">تسجيل الدخول</button><button class="btn" onclick="registerAccount()">إنشاء حساب</button></div>
+  <div class="notice" style="margin-bottom:10px">إنشاء الحساب وتسجيل الدخول يعملان فقط إذا كان رابط Backend مضبوطًا في تبويب «الاتصال» والخادم شغّال. بدونهما ستظهر رسالة خطأ، وهذا طبيعي.</div>
+  <div class="row"><button class="btn primary" id="loginBtn" onclick="login()">تسجيل الدخول</button><button class="btn" id="registerBtn" onclick="registerAccount()">إنشاء حساب</button></div>
   <div class="row" style="margin-top:8px"><button class="btn danger" onclick="logout()">تسجيل الخروج</button><button class="btn danger" onclick="deleteAccount()">حذف الحساب</button></div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="openLegal('/privacy')">سياسة الخصوصية</button><button class="btn" onclick="openLegal('/account-deletion')">حذف الحساب عبر الويب</button></div>
   <div id="authStatus" class="notice" style="margin-top:10px">غير مسجل الدخول</div>
@@ -138,7 +141,7 @@ footer{text-align:center;color:#59677a;font-size:.68rem;margin-top:25px}
 <script>
 const ICONS={LIGHT:'💡',PLUG:'🔌',AC:'❄️',GATE:'🚪',PUMP:'💧',CURTAIN:'🪟',RELAY:'🔗',SENSOR:'📡'};
 const DEFAULT={
-  lang:'ar',mode:'DEMO',apiUrl:'',wsUrl:'',apiEnabled:false,
+  lang:'ar',mode:'REAL',apiUrl:'',wsUrl:'',apiEnabled:false,
   devices:[
     {id:'d1',name:'نور الصالون',room:'الصالون',type:'LIGHT',state:'ON',online:true},
     {id:'d2',name:'مقبس التلفاز',room:'الصالون',type:'PLUG',state:'OFF',online:true},
@@ -150,11 +153,15 @@ const DEFAULT={
 let state=loadState();
 let pending=new Set();
 let socket=null;
+let serverConnected=false;
+let wsRetries=0;
 
 function loadState(){
   try{
     const saved=JSON.parse(localStorage.getItem('sbc_real_ui')||'{}');
     const merged={...DEFAULT,...saved};
+    // REAL is the default now: force it once for users who had DEMO saved.
+    if(!localStorage.getItem('sbc_real_default_v2')){merged.mode='REAL';localStorage.setItem('sbc_real_default_v2','1')}
     merged.devices=Array.isArray(saved.devices)?saved.devices:DEFAULT.devices.map(x=>({...x}));
     merged.events=Array.isArray(saved.events)?saved.events:[];
     return merged;
@@ -163,14 +170,72 @@ function loadState(){
 function save(){localStorage.setItem('sbc_real_ui',JSON.stringify(state))}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]))}
 function toast(msg){const x=document.getElementById('toast');x.textContent=msg;x.classList.add('show');setTimeout(()=>x.classList.remove('show'),2200)}
-function openSettings(){document.getElementById('settings').classList.add('show');document.getElementById('apiUrl').value=state.apiUrl||'';document.getElementById('wsUrl').value=state.wsUrl||'';document.getElementById('apiEnabled').checked=!!state.apiEnabled}
+function normalizeApiUrl(v){let u=String(v||'').trim().replace(/\/+$/,'');u=u.replace(/\/api$/i,'');return u}
+function validBackendUrl(u){
+  if(!u)return 'أدخل رابط Backend أولًا في تبويب «الاتصال»';
+  let url;try{url=new URL(u)}catch{return 'رابط Backend غير صحيح'}
+  if(/example\.(com|org|net)$/i.test(url.hostname)||url.hostname.endsWith('.example'))return 'هذا رابط مثال فقط، ضع رابط خادمك الحقيقي';
+  if(url.hostname.endsWith('github.io'))return 'GitHub Pages تعرض الصفحة فقط وليست خادمًا؛ ضع رابط Backend الحقيقي';
+  if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))return 'رابط Backend يجب أن يبدأ بـ https';
+  return '';
+}
+function backendReady(){return isReal()&&state.apiEnabled&&!validBackendUrl(state.apiUrl)}
+function readSettingsFromForm(){
+  const a=document.getElementById('apiUrl'),w=document.getElementById('wsUrl'),e=document.getElementById('apiEnabled');
+  if(a)state.apiUrl=normalizeApiUrl(a.value);
+  if(w)state.wsUrl=w.value.trim().replace(/\/+$/,'');
+  if(e)state.apiEnabled=e.checked;
+  save();
+}
+function friendlyError(err){
+  const m=String(err&&err.message||err||'');
+  if(err&&err.status===401)return 'البريد أو كلمة المرور غير صحيحة (401)';
+  if(err&&err.status===403)return 'الخادم رفض الطلب (403)';
+  if(err&&err.status===404)return 'الخادم موجود لكن هذا المسار غير موجود فيه (404) — تأكد أن Backend فيه /api/auth و/api/dashboard';
+  if(err&&err.status===409)return 'هذا الحساب موجود من قبل، جرّب تسجيل الدخول';
+  if(err&&err.status>=500)return 'خطأ داخل الخادم ('+err.status+')';
+  if(/abort|timeout/i.test(m))return 'الخادم لم يرد في الوقت — تأكد أنه شغّال';
+  if(/failed to fetch|networkerror|load failed/i.test(m))return 'تعذر الوصول إلى الخادم (Failed to fetch): الرابط خطأ، أو الخادم مطفأ، أو الخادم لا يسمح لهذه الصفحة بالاتصال (CORS)';
+  return m||'حدث خطأ غير معروف';
+}
+function setConnection(text){const el=document.getElementById('connection');if(el)el.textContent=text}
+function openSettings(){document.getElementById('settings').classList.add('show');document.getElementById('apiUrl').value=state.apiUrl||'';document.getElementById('wsUrl').value=state.wsUrl||'';document.getElementById('apiEnabled').checked=!!state.apiEnabled;document.getElementById('authStatus').textContent=sessionStorage.getItem('sbc_access_token')?'مسجل الدخول':'غير مسجل الدخول'}
 function openAdd(){document.getElementById('add').classList.add('show')}
 function closeModal(id){document.getElementById(id).classList.remove('show')}
 function backdrop(e,id){if(e.target.id===id)closeModal(id)}
 function showTab(id){['general','connectionTab','account'].forEach(x=>document.getElementById(x).style.display=x===id?'block':'none');['tabGeneral','tabConnection','tabAccount'].forEach(x=>document.getElementById(x).classList.remove('active'));document.getElementById(id==='general'?'tabGeneral':id==='connectionTab'?'tabConnection':'tabAccount').classList.add('active')}
 function setLang(l){state.lang=l;save();render()}
-function setMode(m){state.mode=m;save();render();syncConnection()}
-function saveSettings(){state.apiUrl=document.getElementById('apiUrl').value.trim().replace(/\/$/,'');state.wsUrl=document.getElementById('wsUrl').value.trim();state.apiEnabled=document.getElementById('apiEnabled').checked;save();closeModal('settings');render();syncConnection();toast('تم حفظ الإعدادات')}
+function setMode(m){state.mode=m;save();render();syncConnection();if(backendReady())refreshAll()}
+function saveSettings(){
+  readSettingsFromForm();
+  if(state.apiEnabled){
+    const problem=validBackendUrl(state.apiUrl);
+    if(problem){document.getElementById('connStatus').textContent=problem;showTab('connectionTab');toast(problem);render();return}
+  }
+  closeModal('settings');render();syncConnection();
+  toast(state.apiEnabled?'تم حفظ الإعدادات':'تم الحفظ — فعّل «الاتصال بالخادم» ليعمل REAL');
+  if(backendReady())refreshAll();
+}
+async function testConnection(){
+  readSettingsFromForm();
+  const box=document.getElementById('connStatus'),btn=document.getElementById('testBtn');
+  const problem=validBackendUrl(state.apiUrl);
+  if(problem){box.textContent=problem;toast(problem);return}
+  btn.disabled=true;box.textContent='جارٍ اختبار الخادم…';
+  try{
+    await api('/api/health');
+    serverConnected=true;box.textContent='✅ الخادم يرد. الآن أنشئ حسابك من تبويب «الحساب»، ثم اربط ESP32 بالخادم.';
+  }catch(err){
+    if(err&&err.status===404){
+      try{await api('/api/dashboard');serverConnected=true;box.textContent='✅ الخادم يرد.'}
+      catch(err2){
+        if(err2&&[401,403].includes(err2.status)){serverConnected=true;box.textContent='✅ الخادم يرد، ويطلب تسجيل الدخول أولًا.'}
+        else{serverConnected=false;box.textContent='⚠️ '+friendlyError(err2)}
+      }
+    }else if(err&&[401,403].includes(err.status)){serverConnected=true;box.textContent='✅ الخادم يرد، ويطلب تسجيل الدخول أولًا.'}
+    else{serverConnected=false;box.textContent='⚠️ '+friendlyError(err)}
+  }finally{btn.disabled=false;render()}
+}
 async function addDevice(){
  const name=document.getElementById('newName').value.trim(); if(!name){toast('اكتب اسم الجهاز');return}
  const room=document.getElementById('newRoom').value.trim()||'-',type=document.getElementById('newType').value,id=document.getElementById('newDeviceId').value.trim()||('d'+Date.now());
@@ -183,70 +248,87 @@ async function addDevice(){
 }
 function eventLog(text){state.events.unshift({text,time:new Date().toLocaleString('ar-MA')});state.events=state.events.slice(0,12);save()}
 function isReal(){return state.mode==='REAL'}
-function apiBase(){return state.apiUrl||location.origin}
+function apiBase(){return normalizeApiUrl(state.apiUrl)}
 async function api(path,opts={}){
  const token=sessionStorage.getItem('sbc_access_token');
  const headers={'Content-Type':'application/json',...(token?{'Authorization':'Bearer '+token}:{}),...(opts.headers||{})};
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),12000);
  try{
-   const res=await fetch(apiBase()+path,{...opts,headers,credentials:'include',signal:controller.signal});
-   if(!res.ok)throw new Error('HTTP '+res.status);
-   const ct=res.headers.get('content-type')||'';return ct.includes('application/json')?res.json():res.text();
+   const base=apiBase();const problem=validBackendUrl(base);
+   if(problem)throw new Error(problem);
+   // No credentialed fetch: the Authorization header is enough, and credentialed
+   // CORS is a common cause of "Failed to fetch" from GitHub Pages.
+   const res=await fetch(base+path,{...opts,headers,signal:controller.signal});
+   const ct=res.headers.get('content-type')||'';
+   const data=ct.includes('application/json')?await res.json().catch(()=>({})):await res.text().catch(()=>'');
+   if(!res.ok){const e=new Error((data&&data.message)||('HTTP '+res.status));e.status=res.status;throw e}
+   return data;
  }finally{clearTimeout(timeout)}
 }
 async function command(id,action){
  const d=state.devices.find(x=>x.id===id);if(!d||d.state==='OFFLINE')return;
  if(!isReal()){d.state=action.toUpperCase();eventLog(`${d.name}: ${action}`);save();render();return}
- if(!state.apiEnabled||!state.apiUrl){toast('اضبط Backend API أولًا');return}
+ if(!backendReady()){toast('REAL يحتاج رابط Backend وتفعيل الاتصال من الإعدادات ⚙️');return}
  pending.add(id);render();
  try{
    await api(`/api/relays/${encodeURIComponent(id)}/${action}`,{method:'POST'});
    eventLog(`${d.name}: أُرسل أمر ${action} — بانتظار الحالة الحقيقية`);
    toast('تم إرسال الأمر إلى الخادم');
    scheduleRefresh();
- }catch(e){toast('فشل إرسال الأمر إلى الخادم');eventLog(`${d.name}: فشل الأمر`)}
+ }catch(e){serverConnected=false;toast(friendlyError(e));eventLog(`${d.name}: فشل الأمر`)}
  finally{pending.delete(id);render()}
 }
 function toggle(id){const d=state.devices.find(x=>x.id===id);if(!d)return;command(id,d.state==='ON'?'off':'on')}
 async function setAll(action){
  if(!isReal()){state.devices.forEach(d=>{if(d.online)d.state=action});eventLog('تشغيل/إطفاء جميع الأجهزة');save();render();return}
- if(!state.apiEnabled||!state.apiUrl){toast('اضبط Backend API أولًا');return}
- try{await api(`/api/relays/all/${action}`,{method:'POST'});toast('تم إرسال الأمر لجميع الأجهزة');scheduleRefresh()}catch{toast('تعذر إرسال الأمر')}
+ if(!backendReady()){toast('REAL يحتاج رابط Backend وتفعيل الاتصال من الإعدادات ⚙️');return}
+ try{await api(`/api/relays/all/${action.toLowerCase()}`,{method:'POST'});toast('تم إرسال الأمر لجميع الأجهزة');scheduleRefresh()}catch(e){serverConnected=false;toast(friendlyError(e));render()}
 }
 async function refreshAll(){
- if(isReal()&&state.apiEnabled&&state.apiUrl){
+ if(backendReady()){
    try{
-     const data=await api('/api/dashboard');
+     let data=await api('/api/dashboard');
+     if(Array.isArray(data))data={devices:data};
+     serverConnected=true;
      if(Array.isArray(data.devices)){
        const serverIds=new Set(data.devices.map(x=>x.id));
        const localOnly=state.devices.filter(x=>!serverIds.has(x.id));
        state.devices=[...data.devices,...localOnly];
      }
      if(data.energy){document.getElementById('power').textContent=data.energy.power??'—';document.getElementById('kwh').textContent=data.energy.kwhToday??'—';document.getElementById('voltage').textContent=data.energy.voltage??'—'}
-     document.getElementById('connection').textContent='متصل بالخادم';save();render();return
-   }catch{document.getElementById('connection').textContent='فشل الاتصال';toast('تعذر تحديث البيانات')}
+     save();render();return
+   }catch(e){serverConnected=false;render();toast(friendlyError(e));return}
  }
- render()
+ render();
+ if(isReal())toast('REAL: ضع رابط Backend وفعّل الاتصال من ⚙️، واربط ESP32 حقيقيًا');
+}
+function deriveWsUrl(){
+  if(state.wsUrl)return state.wsUrl;
+  try{const u=new URL(apiBase());u.protocol=u.protocol==='https:'?'wss:':'ws:';u.pathname='/ws';u.search='';return u.toString()}catch{return ''}
 }
 function connectWS(){
- if(socket)try{socket.close()}catch{}
- if(!state.wsUrl)return;
+ if(socket)try{socket.onclose=null;socket.close()}catch{}
+ const url=deriveWsUrl();if(!url)return;
  try{
-   socket=new WebSocket(state.wsUrl);
+   socket=new WebSocket(url);
    socket.onopen=()=>{
+     wsRetries=0;serverConnected=true;
      const token=sessionStorage.getItem('sbc_access_token');
      if(token)socket.send(JSON.stringify({type:'auth',token}));
-     document.getElementById('connection').textContent='WebSocket متصل';
+     render();
    };
    socket.onmessage=e=>{try{const m=JSON.parse(e.data);handleEvent(m)}catch{}};
-   socket.onerror=()=>{document.getElementById('connection').textContent='خطأ WebSocket'};
-   socket.onclose=()=>{document.getElementById('connection').textContent='WebSocket غير متصل'};
- }catch{document.getElementById('connection').textContent='تعذر فتح WebSocket'}
+   socket.onerror=()=>{try{socket.close()}catch{}};
+   socket.onclose=()=>{
+     socket=null;serverConnected=false;render();
+     if(backendReady()&&wsRetries<5){wsRetries++;setTimeout(()=>{if(backendReady()&&!socket)connectWS()},Math.min(15000,2000*wsRetries))}
+   };
+ }catch{serverConnected=false;render()}
 }
 function syncConnection(){
- if(isReal()&&state.apiEnabled&&state.wsUrl){connectWS()}
- else if(socket){try{socket.close()}catch{}socket=null}
+ if(backendReady()){connectWS()}
+ else{if(socket){try{socket.onclose=null;socket.close()}catch{}socket=null}serverConnected=false}
 }
 let refreshTimer=null;
 function scheduleRefresh(){clearTimeout(refreshTimer);refreshTimer=setTimeout(refreshAll,900)}
@@ -256,27 +338,44 @@ function handleEvent(m){
  }
  if(m.type==='energy'&&m.data){document.getElementById('power').textContent=m.data.power??'—';document.getElementById('kwh').textContent=m.data.kwhToday??'—';document.getElementById('voltage').textContent=m.data.voltage??'—'}
 }
-async function login(){
- if(!state.apiUrl){toast('أدخل Backend API URL');return}
- try{
+function authInputs(){
+  readSettingsFromForm(); // use the URL typed in the Connection tab even if Save was not pressed
   const email=document.getElementById('email').value.trim(),password=document.getElementById('password').value;
-  const r=await api('/api/auth/login',{method:'POST',body:JSON.stringify({email,password})});
-  if(r.token)sessionStorage.setItem('sbc_access_token',r.token);
-  document.getElementById('authStatus').textContent='تم تسجيل الدخول';toast('تم تسجيل الدخول');refreshAll()
- }catch{document.getElementById('authStatus').textContent='فشل تسجيل الدخول';toast('بيانات الدخول غير صحيحة أو الخادم غير متاح')}
+  const problem=validBackendUrl(state.apiUrl);
+  if(problem){document.getElementById('authStatus').textContent=problem+' — افتح تبويب «الاتصال»';showTab('connectionTab');toast(problem);return null}
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){toast('اكتب بريدًا إلكترونيًا صحيحًا');return null}
+  if(!password){toast('اكتب كلمة المرور');return null}
+  return{email,password};
+}
+async function login(){
+ const input=authInputs();if(!input)return;
+ const btn=document.getElementById('loginBtn');btn.disabled=true;
+ document.getElementById('authStatus').textContent='جارٍ تسجيل الدخول…';
+ try{
+  const r=await api('/api/auth/login',{method:'POST',body:JSON.stringify(input)});
+  const token=r&&(r.token||r.accessToken||r.access_token);
+  if(token)sessionStorage.setItem('sbc_access_token',token);
+  serverConnected=true;state.apiEnabled=true;save();
+  document.getElementById('authStatus').textContent=token?'✅ تم تسجيل الدخول':'الخادم ردّ لكنه لم يرسل token';
+  toast(token?'تم تسجيل الدخول':'الخادم لم يرسل token');syncConnection();refreshAll()
+ }catch(e){serverConnected=false;document.getElementById('authStatus').textContent='⚠️ '+friendlyError(e);toast(friendlyError(e));render()}
+ finally{btn.disabled=false}
 }
 async function registerAccount(){
- if(!state.apiUrl){toast('أدخل Backend API URL');return}
- const email=document.getElementById('email').value.trim(),password=document.getElementById('password').value;
- if(!email||!password){toast('أدخل البريد وكلمة المرور');return}
- if(password.length<8){toast('كلمة المرور يجب أن تكون 8 أحرف على الأقل');return}
+ const input=authInputs();if(!input)return;
+ if(input.password.length<8){toast('كلمة المرور يجب أن تكون 8 أحرف على الأقل');return}
+ const btn=document.getElementById('registerBtn');btn.disabled=true;
+ document.getElementById('authStatus').textContent='جارٍ إنشاء الحساب…';
  try{
-   const r=await api('/api/auth/register',{method:'POST',body:JSON.stringify({email,password})});
-   if(r.token)sessionStorage.setItem('sbc_access_token',r.token);
-   document.getElementById('authStatus').textContent='تم إنشاء الحساب وتسجيل الدخول';
+   const r=await api('/api/auth/register',{method:'POST',body:JSON.stringify(input)});
+   const token=r&&(r.token||r.accessToken||r.access_token);
+   if(token)sessionStorage.setItem('sbc_access_token',token);
+   serverConnected=true;state.apiEnabled=true;save();
+   document.getElementById('authStatus').textContent=token?'✅ تم إنشاء الحساب وتسجيل الدخول':'✅ تم إنشاء الحساب، سجّل الدخول الآن';
    toast('تم إنشاء الحساب');
-   refreshAll();
- }catch{toast('تعذر إنشاء الحساب: تحقق من البيانات والخادم')}
+   syncConnection();refreshAll();
+ }catch(e){serverConnected=false;document.getElementById('authStatus').textContent='⚠️ '+friendlyError(e);toast(friendlyError(e));render()}
+ finally{btn.disabled=false}
 }
 async function deleteAccount(){
  const token=sessionStorage.getItem('sbc_access_token');
@@ -294,27 +393,34 @@ function openLegal(path){
  if(!state.apiUrl){toast('أدخل Backend API URL أولًا');return}
  window.open(apiBase()+path,'_blank','noopener,noreferrer');
 }
-async function logout(){try{await api('/api/auth/logout',{method:'POST'})}catch{}sessionStorage.removeItem('sbc_access_token');document.getElementById('authStatus').textContent='تم تسجيل الخروج';toast('تم تسجيل الخروج')}
+async function logout(){if(!validBackendUrl(state.apiUrl)){try{await api('/api/auth/logout',{method:'POST'})}catch{}}sessionStorage.removeItem('sbc_access_token');document.getElementById('authStatus').textContent='تم تسجيل الخروج';toast('تم تسجيل الخروج')}
 function render(){
  document.documentElement.dir=state.lang==='ar'?'rtl':'ltr';
  document.getElementById('tagline').textContent=state.lang==='ar'?'تحكم ذكي • أتمتة ذكية • أمان ذكي • طاقة ذكية':'Smart control • Automation • Security • Energy';
  const b=document.getElementById('banner');b.className='banner '+(isReal()?'real':'demo');
- b.innerHTML=`<div><b>${isReal()?'🟢 الوضع الحقيقي REAL':'🧪 وضع المحاكاة DEMO'}</b><span class="small">${isReal()?'الأوامر تمر عبر Backend/MQTT عند تفعيل الاتصال':'الحالة محلية داخل المتصفح فقط'}</span></div><button class="btn" onclick="setMode('${isReal()?'DEMO':'REAL'}')">${isReal()?'→ DEMO':'REAL →'}</button>`;
- const online=state.devices.filter(d=>d.online!==false&&d.state!=='OFFLINE').length,on=state.devices.filter(d=>d.state==='ON').length;
+ const ready=backendReady();
+ b.innerHTML=`<div><b>${isReal()?(serverConnected?'🟢 REAL — متصل بالخادم':'🟢 REAL — غير متصل بعد'):'🧪 وضع المحاكاة DEMO'}</b><span class="small">${isReal()?(serverConnected?'الحالة تأتي من الخادم/ESP32':ready?'اضغط تحديث، وتأكد أن الخادم وESP32 شغّالان':'يحتاج Backend + ESP32 حقيقي: ضع رابط الخادم في ⚙️ ← الاتصال'):'الحالة محلية داخل المتصفح فقط'}</span></div><button class="btn" onclick="setMode('${isReal()?'DEMO':'REAL'}')">${isReal()?'→ DEMO':'REAL →'}</button>`;
+ setConnection(!isReal()?'محاكاة محلية':serverConnected?'متصل بالخادم':ready?'REAL: الخادم غير مؤكد بعد':'REAL: غير متصل — يحتاج Backend + ESP32');
+ const realOffline=isReal()&&!serverConnected;
+ const online=realOffline?0:state.devices.filter(d=>d.online!==false&&d.state!=='OFFLINE').length;
+ const on=realOffline?0:state.devices.filter(d=>d.state==='ON').length;
  document.getElementById('statTotal').textContent=state.devices.length;document.getElementById('statOnline').textContent=online;document.getElementById('statOn').textContent=on;document.getElementById('statEvents').textContent=state.events.length;
  const grid=document.getElementById('deviceGrid');document.getElementById('empty').style.display=state.devices.length?'none':'block';
  grid.innerHTML=state.devices.map(d=>{
-  const off=d.online===false||d.state==='OFFLINE',isOn=d.state==='ON',wait=pending.has(d.id);
+  const off=realOffline||d.online===false||d.state==='OFFLINE',isOn=!realOffline&&d.state==='ON',wait=pending.has(d.id);
+  const canToggle=!wait&&(!isReal()||(ready&&d.online!==false&&d.state!=='OFFLINE'));
   return `<div class="card ${isOn?'on':''} ${off?'offline':''}">
-   <div class="top"><div class="devicon">${ICONS[d.type]||'🔧'}</div><button class="switch ${isOn?'on':''}" ${off||wait?'disabled':''} onclick="toggle('${esc(d.id)}')"></button></div>
+   <div class="top"><div class="devicon">${ICONS[d.type]||'🔧'}</div><button class="switch ${isOn?'on':''}" data-toggle="${esc(d.id)}" ${canToggle?'':'disabled'} aria-label="تشغيل أو إطفاء ${esc(d.name)}"></button></div>
    <div class="name">${esc(d.name)}</div><div class="room">${esc(d.room)}</div>
-   <div class="state ${wait?'pending':off?'offline':isOn?'on':'off'}">${wait?'⏳ بانتظار التأكيد':off?'غير متصل':isOn?'مُشغّل':'مُطفأ'}</div>
+   <div class="state ${wait?'pending':off?'offline':isOn?'on':'off'}">${wait?'⏳ بانتظار التأكيد':realOffline?'غير متصل بالواقع بعد':off?'غير متصل':isOn?'مُشغّل':'مُطفأ'}</div>
   </div>`
  }).join('');
+ grid.querySelectorAll('[data-toggle]').forEach(btn=>btn.addEventListener('click',()=>toggle(btn.dataset.toggle)));
  document.getElementById('activity').innerHTML=state.events.length?state.events.slice(0,8).map(e=>`<div class="event"><span>${esc(e.text)}</span><small>${esc(e.time)}</small></div>`).join(''):'<div class="empty">لا توجد عمليات بعد.</div>';
 }
 render();
 syncConnection();
+if(backendReady())refreshAll();
 </script>
 </body>
 </html>
